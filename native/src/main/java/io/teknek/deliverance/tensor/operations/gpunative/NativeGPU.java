@@ -178,7 +178,90 @@ public class NativeGPU {
             }
             return (long)mh$.invokeExact(data, size);
         } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class update_tensor {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            NativeGPU.C_LONG,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT
+        );
+
+        public static final MemorySegment ADDR = NativeGPU.findOrThrow("update_tensor");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    public static void update_tensor(long id, MemorySegment data, int size) {
+        var mh$ = update_tensor.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("update_tensor", id, data, size);
+            }
+            mh$.invokeExact(id, data, size);
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class update_tensor_range {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            NativeGPU.C_LONG,
+            NativeGPU.C_INT,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT
+        );
+
+        public static final MemorySegment ADDR = NativeGPU.findOrThrow("update_tensor_range");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    public static void update_tensor_range(long id, int dst_offset, MemorySegment data, int size) {
+        var mh$ = update_tensor_range.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("update_tensor_range", id, dst_offset, data, size);
+            }
+            mh$.invokeExact(id, dst_offset, data, size);
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class unregister_tensor {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            NativeGPU.C_LONG
+        );
+
+        public static final MemorySegment ADDR = NativeGPU.findOrThrow("unregister_tensor");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    public static FunctionDescriptor unregister_tensor$descriptor() {
+        return unregister_tensor.DESC;
+    }
+
+    public static MethodHandle unregister_tensor$handle() {
+        return unregister_tensor.HANDLE;
+    }
+
+    public static MemorySegment unregister_tensor$address() {
+        return unregister_tensor.ADDR;
+    }
+
+    public static void unregister_tensor(long id) {
+        var mh$ = unregister_tensor.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("unregister_tensor", id);
+            }
+            mh$.invokeExact(id);
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
         }
     }
 
@@ -381,13 +464,19 @@ public class NativeGPU {
     private static class gpu_gemm_batch {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
             NativeGPU.C_LONG,
+            NativeGPU.C_LONG,
             NativeGPU.C_INT,
             NativeGPU.C_POINTER,
             NativeGPU.C_POINTER,
             NativeGPU.C_INT,
-            NativeGPU.C_POINTER,
             NativeGPU.C_INT,
             NativeGPU.C_POINTER,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
             NativeGPU.C_INT,
             NativeGPU.C_INT,
             NativeGPU.C_INT,
@@ -406,7 +495,7 @@ public class NativeGPU {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void gpu_gemm_batch(long shader, int batch_num, const void *a, const void *a2, int aoffset, const long *bid, int boffset, float **r, int roffset, int m, int n0, int n, int k, int lda, int ldb, int ldc)
+     * void gpu_gemm_batch(long scratch_id, long shader, int batch_num, const void *a, const void *a2, int aoffset, int alimit, const long *bid, const long *bid2, int boffset, int blimit, float **r, int roffset, int rlimit, int m, int n0, int n, int k, int lda, int ldb, int ldc, int m1_optimized)
      * }
      */
     public static FunctionDescriptor gpu_gemm_batch$descriptor() {
@@ -416,7 +505,7 @@ public class NativeGPU {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void gpu_gemm_batch(long shader, int batch_num, const void *a, const void *a2, int aoffset, const long *bid, int boffset, float **r, int roffset, int m, int n0, int n, int k, int lda, int ldb, int ldc)
+     * void gpu_gemm_batch(long scratch_id, long shader, int batch_num, const void *a, const void *a2, int aoffset, int alimit, const long *bid, const long *bid2, int boffset, int blimit, float **r, int roffset, int rlimit, int m, int n0, int n, int k, int lda, int ldb, int ldc, int m1_optimized)
      * }
      */
     public static MethodHandle gpu_gemm_batch$handle() {
@@ -426,7 +515,7 @@ public class NativeGPU {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void gpu_gemm_batch(long shader, int batch_num, const void *a, const void *a2, int aoffset, const long *bid, int boffset, float **r, int roffset, int m, int n0, int n, int k, int lda, int ldb, int ldc)
+     * void gpu_gemm_batch(long scratch_id, long shader, int batch_num, const void *a, const void *a2, int aoffset, int alimit, const long *bid, const long *bid2, int boffset, int blimit, float **r, int roffset, int rlimit, int m, int n0, int n, int k, int lda, int ldb, int ldc, int m1_optimized)
      * }
      */
     public static MemorySegment gpu_gemm_batch$address() {
@@ -435,19 +524,245 @@ public class NativeGPU {
 
     /**
      * {@snippet lang=c :
-     * void gpu_gemm_batch(long shader, int batch_num, const void *a, const void *a2, int aoffset, const long *bid, int boffset, float **r, int roffset, int m, int n0, int n, int k, int lda, int ldb, int ldc)
+     * void gpu_gemm_batch(long scratch_id, long shader, int batch_num, const void *a, const void *a2, int aoffset, int alimit, const long *bid, const long *bid2, int boffset, int blimit, float **r, int roffset, int rlimit, int m, int n0, int n, int k, int lda, int ldb, int ldc, int m1_optimized)
      * }
      */
-    public static void gpu_gemm_batch(long shader, int batch_num, MemorySegment a, MemorySegment a2, int aoffset, MemorySegment bid, int boffset, MemorySegment r, int roffset, int m, int n0, int n, int k, int lda, int ldb, int ldc) {
+    public static void gpu_gemm_batch(long scratch_id, long shader, int batch_num, MemorySegment a, MemorySegment a2, int aoffset, int alimit, MemorySegment bid, MemorySegment bid2, int boffset, int blimit, MemorySegment r, int roffset, int rlimit, int m, int n0, int n, int k, int lda, int ldb, int ldc, int m1_optimized) {
         var mh$ = gpu_gemm_batch.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("gpu_gemm_batch", shader, batch_num, a, a2, aoffset, bid, boffset, r, roffset, m, n0, n, k, lda, ldb, ldc);
+                traceDowncall("gpu_gemm_batch", scratch_id, shader, batch_num, a, a2, aoffset, alimit, bid, bid2, boffset, blimit, r, roffset, rlimit, m, n0, n, k, lda, ldb, ldc, m1_optimized);
             }
-            mh$.invokeExact(shader, batch_num, a, a2, aoffset, bid, boffset, r, roffset, m, n0, n, k, lda, ldb, ldc);
+            mh$.invokeExact(scratch_id, shader, batch_num, a, a2, aoffset, alimit, bid, bid2, boffset, blimit, r, roffset, rlimit, m, n0, n, k, lda, ldb, ldc, m1_optimized);
         } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class gpu_decode_paged_attention_head {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            NativeGPU.C_LONG,
+            NativeGPU.C_LONG,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_FLOAT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT
+        );
+
+        public static final MemorySegment ADDR = NativeGPU.findOrThrow("gpu_decode_paged_attention_head");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    public static void gpu_decode_paged_attention_head(long scratch_id, long shader, MemorySegment query, int qoffset,
+            MemorySegment kid, MemorySegment vid, int page_count, int visible_rows, int page_rows, int head_size,
+            int kv_offset, int key_stride, int value_stride, MemorySegment out, int out_offset, int out_stride,
+            float scale, int key_buffer_size, int value_buffer_size) {
+        var mh$ = gpu_decode_paged_attention_head.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("gpu_decode_paged_attention_head", scratch_id, shader, query, qoffset, kid, vid,
+                        page_count, visible_rows, page_rows, head_size, kv_offset, key_stride, value_stride, out,
+                        out_offset, out_stride, scale, key_buffer_size, value_buffer_size);
+            }
+            mh$.invokeExact(scratch_id, shader, query, qoffset, kid, vid, page_count, visible_rows, page_rows,
+                    head_size, kv_offset, key_stride, value_stride, out, out_offset, out_stride, scale,
+                    key_buffer_size, value_buffer_size);
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class gpu_decode_paged_attention_all_heads {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            NativeGPU.C_LONG,
+            NativeGPU.C_LONG,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_FLOAT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT
+        );
+
+        public static final MemorySegment ADDR = NativeGPU.findOrThrow("gpu_decode_paged_attention_all_heads");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    public static void gpu_decode_paged_attention_all_heads(long scratch_id, long shader, MemorySegment query,
+            int qoffset, int query_size, MemorySegment kid, MemorySegment vid, int page_count, int visible_rows,
+            int page_rows, int number_of_heads, int number_of_kv_heads, int head_size, int kv_length, int key_stride,
+            int value_stride, MemorySegment out, int out_offset, int out_stride, float scale, int key_buffer_size,
+            int value_buffer_size) {
+        var mh$ = gpu_decode_paged_attention_all_heads.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("gpu_decode_paged_attention_all_heads", scratch_id, shader, query, qoffset, query_size,
+                        kid, vid, page_count, visible_rows, page_rows, number_of_heads, number_of_kv_heads, head_size,
+                        kv_length, key_stride, value_stride, out, out_offset, out_stride, scale, key_buffer_size,
+                        value_buffer_size);
+            }
+            mh$.invokeExact(scratch_id, shader, query, qoffset, query_size, kid, vid, page_count, visible_rows,
+                    page_rows, number_of_heads, number_of_kv_heads, head_size, kv_length, key_stride, value_stride,
+                    out, out_offset, out_stride, scale, key_buffer_size, value_buffer_size);
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class gpu_decode_paged_attention_vllm {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            NativeGPU.C_LONG,
+            NativeGPU.C_LONG,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_LONG,
+            NativeGPU.C_LONG,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_FLOAT
+        );
+
+        public static final MemorySegment ADDR = NativeGPU.findOrThrow("gpu_decode_paged_attention_vllm");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    public static void gpu_decode_paged_attention_vllm(long scratch_id, long shader, MemorySegment query,
+            int qoffset, int query_size, long key_cache_id, long value_cache_id, MemorySegment block_table,
+            int block_table_size, MemorySegment out, int out_offset, int visible_rows, int block_size,
+            int number_of_heads, int number_of_kv_heads, int head_size, int max_blocks_per_seq, float scale) {
+        var mh$ = gpu_decode_paged_attention_vllm.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("gpu_decode_paged_attention_vllm", scratch_id, shader, query, qoffset, query_size,
+                        key_cache_id, value_cache_id, block_table, block_table_size, out, out_offset, visible_rows,
+                        block_size, number_of_heads, number_of_kv_heads, head_size, max_blocks_per_seq, scale);
+            }
+            mh$.invokeExact(scratch_id, shader, query, qoffset, query_size, key_cache_id, value_cache_id,
+                    block_table, block_table_size, out, out_offset, visible_rows, block_size, number_of_heads,
+                    number_of_kv_heads, head_size, max_blocks_per_seq, scale);
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class gpu_decode_attention_packed_head {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            NativeGPU.C_LONG,
+            NativeGPU.C_LONG,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_FLOAT
+        );
+
+        public static final MemorySegment ADDR = NativeGPU.findOrThrow("gpu_decode_attention_packed_head");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    public static void gpu_decode_attention_packed_head(long scratch_id, long shader, MemorySegment query, int qoffset,
+            MemorySegment key, int key_size, MemorySegment value, int value_size, MemorySegment out, int out_offset,
+            int visible_rows, int head_size, float scale) {
+        var mh$ = gpu_decode_attention_packed_head.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("gpu_decode_attention_packed_head", scratch_id, shader, query, qoffset, key, key_size,
+                        value, value_size, out, out_offset, visible_rows, head_size, scale);
+            }
+            mh$.invokeExact(scratch_id, shader, query, qoffset, key, key_size, value, value_size, out, out_offset,
+                    visible_rows, head_size, scale);
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class gpu_decode_attention_packed_all_heads {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            NativeGPU.C_LONG,
+            NativeGPU.C_LONG,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_POINTER,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_INT,
+            NativeGPU.C_FLOAT
+        );
+
+        public static final MemorySegment ADDR = NativeGPU.findOrThrow("gpu_decode_attention_packed_all_heads");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    public static void gpu_decode_attention_packed_all_heads(long scratch_id, long shader, MemorySegment query,
+            int qoffset, int query_size, MemorySegment key, int key_size, MemorySegment value, int value_size,
+            MemorySegment out, int out_offset, int visible_rows, int number_of_heads, int number_of_kv_heads,
+            int head_size, int kv_length, float scale) {
+        var mh$ = gpu_decode_attention_packed_all_heads.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("gpu_decode_attention_packed_all_heads", scratch_id, shader, query, qoffset, query_size,
+                        key, key_size, value, value_size, out, out_offset, visible_rows, number_of_heads,
+                        number_of_kv_heads, head_size, kv_length, scale);
+            }
+            mh$.invokeExact(scratch_id, shader, query, qoffset, query_size, key, key_size, value, value_size, out,
+                    out_offset, visible_rows, number_of_heads, number_of_kv_heads, head_size, kv_length, scale);
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
         }
     }
 }
-

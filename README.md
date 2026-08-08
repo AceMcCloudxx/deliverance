@@ -29,26 +29,34 @@ Generation:
 - qwen2
 - qwen3
 - gpt2
+- granitemoehybrid / Granite 4.0
 
 ### Learning and Developer docs
 
+- [0.0.12 release notes: Corner Stone](release-notes/0.0.12.md) Granite, Antares, packed Q4, LoRA merge, uniform top-p, Dead to Rights, and Spring client support
 - [0.0.10 release notes](release-notes/0.0.10.md) Detailed notes for the Qwen3, JQ4, tensor-parallel, GPU, nanocode, and benchmarking release
 - [Qwen3 support](core/qwen3_support.md) Documents Qwen3 integration status, tests, and limitations
+- [Granite 4.0 / GraniteMoeHybrid support](core/granite_support.md) Documents dense Antares and hybrid Granite support, Mamba/MoE notes, and current limitations
 - [Gemma4 support](core/gemma4_support.md) High-level status, usage, and notes for Gemma 4 support in Deliverance
+- [LoRA/PEFT adapter support](core/lora_support.md) Explains what LoRA adapters are, why Deliverance is adding support, and current implementation status
 - [Grace tokenizer module](grace/README.md) Explains Deliverance's fuller-featured tokenizer path and how to use it
 - [Tokenizer showdown](grace/tokenizer_showdown.md) Compares Grace Java tokenization against Hugging Face's Rust-backed tokenizers
 - [Inference engine flow](core/inference_flow.md) Explains the transformations and flows http/prompt/jinja/ etc.
 - [Industry-standard chat API](core/chat_api.md) Explains `/chat/completions`, generated API models, request mapping, streaming, tools, and guided fields
 - [Tool call parser](core/tool_parser.md) Explains how the tool call parser is implemented in the stack
 - [Reasoning field support](core/reasoning_field_support.md) Documents `reasoning_content`, model reasoning channels, and nanocode behavior
+- [Deliverance Antares CLI](deliverance-antares-cli/README.md) Runs Antares-style vulnerability localization against Deliverance `/v1/completions` with streamed output and command approval
 - [Quantize On Demand](core/quantize_on_demand.md) Explains local Q4 model generation, cache reuse, and provenance files
 - [Benchmarking](core/benchmarking.md) Explains benchmark scripts, profile output, CSV/JSONL artifacts, and QOD benchmark workflow
+- [Tuning with InferenceProfiler](core/tuning_with_inference_profiler.md) Walks through finding a Qwen4B hotspot, fusing activation/multiply/quantize, and validating Java/native wins
 - [Tensor engines and JQ4](core/tensor_engines_and_jq4.md) Explains why tensor kernels, safetensors, and Q4 layout matter for local inference
+- [TensorPlan](tensor/tensor_plan.md) Documents the lazy tensor workflow, ownership model, ASCII plans, and MLP fusion replay benchmark
 - [JQ4 tensor format](core/jq4_tensor_format.md) Documents Deliverance's Q4 tensor representation and sidecar scale tensors
 - [Native SIMD kernels](core/native_simd_kernels.md) Explains native GEMM/SAXPY support and the dtype combinations currently accelerated
 - [GPU output projection](core/gpu_output_projection.md) Shows how Deliverance uses WebGPU/Dawn for targeted Q4 output-head acceleration
 - [Vibrant Maven plugin](https://www.youtube.com/watch?v=Glp_hAieOq8) Watch a video on Vibrant Maven plugin generate code from XML based spec inside pom
-- [Generator sampling](core/generator_sampling.md) Explains how temperature, top_p, top_k, and exclude top choice work
+- [Generator sampling](core/generator_sampling.md) Explains temperature, top_p, top_k, XTC, and `uniform_top_p`
+- [Sampler-side random setup choices](core/uniform_top_p_game_setup.md) Shows why `uniform_top_p` avoids generating long option lists just to pick one in user code
 - [Guided generation](core/guided_generation.md) Explains guided choice, guided regex, guided JSON, sketches-core, and the FSA/token masking flow
 - [Guided decoding overview](core/guided_decoding_real_inference_engine.md) A narrative walkthrough of guided decoding and how it moves Deliverance toward a full inference-engine feature set
 - [No-black-box AI for Spring developers](spring-ai-deliverance/no_black_box_java_ai.md) Positions Deliverance with Spring AI for Java-first local prototyping

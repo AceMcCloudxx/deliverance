@@ -8,7 +8,9 @@ import io.teknek.deliverance.tensor.operations.util.MemorySegmentSupport;
 import java.lang.foreign.MemorySegment;
 
 import io.teknek.deliverance.DType;
+import io.teknek.deliverance.math.ActivationFunction;
 import io.teknek.deliverance.tensor.AbstractTensor;
+import io.teknek.deliverance.tensor.impl.FloatBufferTensor;
 import io.teknek.deliverance.tensor.impl.Q4ByteBufferTensor;
 import io.teknek.deliverance.tensor.impl.Q8ByteBufferTensor;
 import org.slf4j.Logger;
@@ -507,5 +509,124 @@ public class NativeSimdTensorOperations implements TensorOperations {
     @Override
     public AbstractTensor quantize(AbstractTensor t, DType qtype, int offset, int length) {
         return delegate.quantize(t, qtype, offset, length);
+    }
+
+    @Override
+    public float dotSlice(AbstractTensor left, int leftRow, int leftOffset, AbstractTensor right, int rightRow,
+            int rightOffset, int length) {
+        return delegate.dotSlice(left, leftRow, leftOffset, right, rightRow, rightOffset, length);
+    }
+
+    @Override
+    public boolean usesOptimizedDotSlice(AbstractTensor left, AbstractTensor right) {
+        return delegate.usesOptimizedDotSlice(left, right);
+    }
+
+    @Override
+    public void dotRowsToArray(AbstractTensor left, int leftRow, int leftOffset, AbstractTensor rows,
+            int rowOffset, int rowColumnOffset, int rowCount, int width, float[] scores, int scoresOffset) {
+        delegate.dotRowsToArray(left, leftRow, leftOffset, rows, rowOffset, rowColumnOffset, rowCount, width, scores,
+                scoresOffset);
+    }
+
+    @Override
+    public boolean usesOptimizedDotRowsToArray(AbstractTensor left, AbstractTensor rows) {
+        return delegate.usesOptimizedDotRowsToArray(left, rows);
+    }
+
+    @Override
+    public void weightedRescaleAccumulateSlice(AbstractTensor out, int outRow, int outOffset, AbstractTensor value,
+            int valueRow, int valueOffset, int length, float oldScale, float weight) {
+        delegate.weightedRescaleAccumulateSlice(out, outRow, outOffset, value, valueRow, valueOffset, length,
+                oldScale, weight);
+    }
+
+    @Override
+    public boolean usesOptimizedWeightedRescaleAccumulateSlice(AbstractTensor out, AbstractTensor value) {
+        return delegate.usesOptimizedWeightedRescaleAccumulateSlice(out, value);
+    }
+
+    @Override
+    public void accumulateWeightedSlice(AbstractTensor out, int outRow, int outOffset, AbstractTensor value,
+            int valueRow, int valueOffset, int length, float weight) {
+        delegate.accumulateWeightedSlice(out, outRow, outOffset, value, valueRow, valueOffset, length, weight);
+    }
+
+    @Override
+    public boolean usesOptimizedAccumulateWeightedSlice(AbstractTensor out, AbstractTensor value) {
+        return delegate.usesOptimizedAccumulateWeightedSlice(out, value);
+    }
+
+    @Override
+    public void accumulateWeightedRows(AbstractTensor out, int outRow, int outOffset, AbstractTensor rows,
+            int rowOffset, int rowColumnOffset, int rowCount, int width, float[] weights, int weightsOffset) {
+        delegate.accumulateWeightedRows(out, outRow, outOffset, rows, rowOffset, rowColumnOffset, rowCount, width,
+                weights, weightsOffset);
+    }
+
+    @Override
+    public boolean usesOptimizedAccumulateWeightedRows(AbstractTensor out, AbstractTensor rows) {
+        return delegate.usesOptimizedAccumulateWeightedRows(out, rows);
+    }
+
+    @Override
+    public void normalizeSlice(AbstractTensor tensor, int row, int offset, int length, float factor) {
+        delegate.normalizeSlice(tensor, row, offset, length, factor);
+    }
+
+    @Override
+    public boolean usesOptimizedNormalizeSlice(AbstractTensor tensor) {
+        return delegate.usesOptimizedNormalizeSlice(tensor);
+    }
+
+    @Override
+    public void scaleSlice(AbstractTensor tensor, int row, int offset, int length, float factor) {
+        delegate.scaleSlice(tensor, row, offset, length, factor);
+    }
+
+    @Override
+    public boolean usesOptimizedScaleSlice(AbstractTensor tensor) {
+        return delegate.usesOptimizedScaleSlice(tensor);
+    }
+
+    @Override
+    public AbstractTensor activationMultiplyQuantize(AbstractTensor gate, AbstractTensor up,
+            ActivationFunction.Type activation, DType qtype, int offset, int length) {
+        if (activation == ActivationFunction.Type.SILU
+                && gate.dType() == DType.F32
+                && up.dType() == DType.F32
+                && qtype == DType.I8
+                && gate instanceof FloatBufferTensor
+                && up instanceof FloatBufferTensor
+                && gate.dims() == 2
+                && gate.shape().equals(up.shape())
+                && offset % Q8ByteBufferTensor.BLOCK_SIZE == 0
+                && length % Q8ByteBufferTensor.BLOCK_SIZE == 0) {
+            Q8ByteBufferTensor out = new Q8ByteBufferTensor(gate.shape());
+            NativeSimd.activation_multiply_quantize_silu_q8(
+                    gate.getMemorySegment(),
+                    up.getMemorySegment(),
+                    out.getMemorySegment(),
+                    out.getBlockF().getMemorySegment(),
+                    gate.shape().first(),
+                    offset,
+                    length,
+                    gate.getStride(),
+                    up.getStride(),
+                    out.getStride(),
+                    out.getBlockF().getStride()
+            );
+            return out;
+        }
+        return delegate.activationMultiplyQuantize(gate, up, activation, qtype, offset, length);
+    }
+
+    @Override
+    public void decodePagedAttention(AbstractTensor valueOut, AbstractTensor query, AbstractTensor[] keyPages,
+            AbstractTensor[] valuePages, int visibleRows, int numberOfHeads, int numberOfKeyValueHeads, int headSize,
+            float scale, Float softcap) {
+        java.util.stream.IntStream.range(0, numberOfHeads).parallel().forEach(head ->
+                decodePagedAttentionHeadWithProviderKernels(valueOut, query, keyPages, valuePages, visibleRows,
+                        numberOfHeads, numberOfKeyValueHeads, headSize, scale, softcap, head));
     }
 }

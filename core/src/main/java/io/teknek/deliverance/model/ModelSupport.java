@@ -11,6 +11,7 @@ import io.teknek.deliverance.model.gemma2.Gemma2ModelType;
 import io.teknek.deliverance.model.gemma4.Gemma4ModelType;
 import io.teknek.deliverance.model.gemma3.Gemma3ModelType;
 import io.teknek.deliverance.model.gpt2.Gpt2ModelType;
+import io.teknek.deliverance.model.granitemoehybrid.GraniteMoeHybridModelType;
 import io.teknek.deliverance.model.llama.LlamaModelType;
 import io.teknek.deliverance.model.mistral.MistralModelType;
 import io.teknek.deliverance.model.mixtral.MixtralModelType;
@@ -64,6 +65,7 @@ public class ModelSupport {
         registry.putIfAbsent("MISTRAL", new MistralModelType());
         registry.putIfAbsent("GPT2", new Gpt2ModelType());
         registry.putIfAbsent("MIXTRAL", new MixtralModelType());
+        registry.putIfAbsent("GRANITEMOEHYBRID", new GraniteMoeHybridModelType());
     }
 
     public static void addModel(String modelName, ModelType t){
@@ -125,6 +127,30 @@ public class ModelSupport {
                                              TensorParallelContext tensorParallelContext,
                                              TensorParallelCollectives tensorParallelCollectives,
                                              Optional<DType> outputHeadQuantization) {
+        return loadModel(model, workingMemoryType, workingQuantizationType, configurableTensorProvider, metricRegistry,
+                arrayQueueTensorAllocator, kvBufferCacheSettings, fetcher, toolCallParser, pool,
+                tensorParallelContext, tensorParallelCollectives, outputHeadQuantization, Optional.empty());
+    }
+
+    /**
+     * As above, with an optional LoRA adapter merged into the base model's weights at load time
+     * (Phase 1 "merge-at-load" support -- see {@code
+     * StepPlans/deliverance_lora_step3_merging_weightloader_plan_v1.md}). When {@code loraAdapter}
+     * is present, the {@link WeightLoader} handed to the model family constructor is a {@link
+     * MergingWeightLoader} wrapping the usual {@link DefaultWeightLoader}; every other call site
+     * (the 13-arg overload above, and every other overload in this class) is unaffected and keeps
+     * loading models without any LoRA merge.
+     */
+    public static AbstractModel loadModel(File model, DType workingMemoryType, DType workingQuantizationType,
+                                             ConfigurableTensorProvider configurableTensorProvider,
+                                             MetricRegistry metricRegistry, TensorAllocator arrayQueueTensorAllocator,
+                                             KvBufferCacheSettings kvBufferCacheSettings,
+                                             ModelFetcher fetcher, ToolCallParser toolCallParser,
+                                             WrappedForkJoinPool pool,
+                                             TensorParallelContext tensorParallelContext,
+                                             TensorParallelCollectives tensorParallelCollectives,
+                                             Optional<DType> outputHeadQuantization,
+                                             Optional<LoraAdapter> loraAdapter) {
         LOGGER.info("Machine Vector Spec: {} Byte Order: {}", FloatVector.SPECIES_PREFERRED.vectorBitSize(), ByteOrder.nativeOrder().toString());
         File configFile = new File(model, "config.json");
         if (!configFile.exists()){
@@ -135,6 +161,9 @@ public class ModelSupport {
             Config config = om.readValue(configFile, modelType.getConfigClass());
             PreTrainedTokenizer tokenizer = AutoTokenizer.fromPretrained(model.toPath());
             WeightLoader wl = new DefaultWeightLoader(model);
+            if (loraAdapter.isPresent()) {
+                wl = new MergingWeightLoader(wl, loraAdapter.get(), configurableTensorProvider.get());
+            }
 
             Constructor<? extends AbstractModel> cons = modelType.getModelClass().getConstructor(AbstractModel.InferenceType.class, Config.class,
                     WeightLoader.class, PreTrainedTokenizer.class, DType.class, DType.class, Optional.class,

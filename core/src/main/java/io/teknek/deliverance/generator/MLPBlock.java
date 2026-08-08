@@ -7,7 +7,9 @@ import io.teknek.deliverance.model.InferenceProfiler;
 import io.teknek.deliverance.model.tensorparallel.TensorParallelMlp;
 import io.teknek.deliverance.tensor.AbstractTensor;
 import io.teknek.deliverance.tensor.TensorShape;
+import io.teknek.deliverance.tensor.impl.FloatBufferTensor;
 import io.teknek.deliverance.tensor.operations.ConfigurableTensorProvider;
+import io.teknek.deliverance.tensorlib.TensorPlan;
 
 import java.util.Collections;
 import java.util.List;
@@ -36,6 +38,16 @@ public class MLPBlock implements FeedForward {
     private final ConfigurableTensorProvider configurableTensorProvider;
     private final String tensorParallelCollectiveKey;
 
+    /**
+     * Base tensor names for this layer's gate/up/down projections (e.g.
+     * {@code "model.layers.3.mlp.gate_proj.weight"}), used to look up an active LoRA adapter's
+     * delta for this layer via {@link AbstractModel#activeLoraDeltaFor(String)}. {@code null} for
+     * model families that haven't opted into LoRA runtime hot-swap -- see step 4 plan Section 6.
+     */
+    private final String gateWeightName;
+    private final String upWeightName;
+    private final String downWeightName;
+
     public MLPBlock(AbstractModel model, ActivationFunction.Type activationFunction, AbstractTensor fullyConnectedWeights,
             AbstractTensor projectionWeights, AbstractTensor upProjectionWeights, ConfigurableTensorProvider configurableTensorProvider) {
         this(model, activationFunction, fullyConnectedWeights, projectionWeights, upProjectionWeights,
@@ -47,6 +59,24 @@ public class MLPBlock implements FeedForward {
             ConfigurableTensorProvider configurableTensorProvider, String tensorParallelCollectiveKey) {
         this(model, activationFunction, Optional.empty(), fullyConnectedWeights,
                 Optional.empty(), projectionWeights, upProjectionWeights, configurableTensorProvider, tensorParallelCollectiveKey);
+    }
+
+    /** Variant carrying base tensor names for LoRA runtime hot-swap, no tensor-parallel collective key. */
+    public MLPBlock(AbstractModel model, ActivationFunction.Type activationFunction, AbstractTensor fullyConnectedWeights,
+            AbstractTensor projectionWeights, AbstractTensor upProjectionWeights, ConfigurableTensorProvider configurableTensorProvider,
+            String gateWeightName, String upWeightName, String downWeightName) {
+        this(model, activationFunction, Optional.empty(), fullyConnectedWeights,
+                Optional.empty(), projectionWeights, upProjectionWeights, configurableTensorProvider, null,
+                gateWeightName, upWeightName, downWeightName);
+    }
+
+    /** Variant carrying base tensor names for LoRA runtime hot-swap, with a tensor-parallel collective key. */
+    public MLPBlock(AbstractModel model, ActivationFunction.Type activationFunction, AbstractTensor fullyConnectedWeights,
+            AbstractTensor projectionWeights, AbstractTensor upProjectionWeights, ConfigurableTensorProvider configurableTensorProvider,
+            String tensorParallelCollectiveKey, String gateWeightName, String upWeightName, String downWeightName) {
+        this(model, activationFunction, Optional.empty(), fullyConnectedWeights,
+                Optional.empty(), projectionWeights, upProjectionWeights, configurableTensorProvider, tensorParallelCollectiveKey,
+                gateWeightName, upWeightName, downWeightName);
     }
 
     public MLPBlock(
@@ -84,6 +114,25 @@ public class MLPBlock implements FeedForward {
             ConfigurableTensorProvider configurableTensorProvider,
             String tensorParallelCollectiveKey
     ) {
+        this(model, activationFunction, fullyConnectedBias, fullyConnectedWeights, projectionBias, projectionWeights,
+                upProjectionWeights, configurableTensorProvider, tensorParallelCollectiveKey, null, null, null);
+    }
+
+    /** Canonical constructor, carrying base tensor names for LoRA runtime hot-swap -- see step 4 plan Section 4.2. */
+    public MLPBlock(
+            AbstractModel model,
+            ActivationFunction.Type activationFunction,
+            Optional<AbstractTensor> fullyConnectedBias,
+            AbstractTensor fullyConnectedWeights,
+            Optional<AbstractTensor> projectionBias,
+            AbstractTensor projectionWeights,
+            AbstractTensor upProjectionWeights,
+            ConfigurableTensorProvider configurableTensorProvider,
+            String tensorParallelCollectiveKey,
+            String gateWeightName,
+            String upWeightName,
+            String downWeightName
+    ) {
         this.model = model;
         this.activationFunction = activationFunction;
         this.fullyConnectedBias = fullyConnectedBias;
@@ -95,6 +144,9 @@ public class MLPBlock implements FeedForward {
         this.batchWeights = new AbstractTensor[] { fullyConnectedWeights, upProjectionWeights };
         this.configurableTensorProvider = configurableTensorProvider;
         this.tensorParallelCollectiveKey = tensorParallelCollectiveKey;
+        this.gateWeightName = gateWeightName;
+        this.upWeightName = upWeightName;
+        this.downWeightName = downWeightName;
 
         configurableTensorProvider.get().registerModelTensor(fullyConnectedWeights);
         if (upProjectionWeights != null) {
@@ -106,12 +158,26 @@ public class MLPBlock implements FeedForward {
     // For FFN in PyTorch we have: self.w2(F.silu(self.w1(x)) * self.w3(x))
     @Override
     public AbstractTensor forward(AbstractTensor lnemb, Optional<Consumer<List<AbstractTensor>>> tensorReducer) {
+        return forward(lnemb, tensorReducer, ForwardPhase.DECODE);
+    }
+
+    public AbstractTensor forward(AbstractTensor lnemb, Optional<Consumer<List<AbstractTensor>>> tensorReducer,
+            ForwardPhase phase) {
         try (Timer.Context ignored = InferenceProfiler.timer(model.getMetricRegistry(), "mlpblock.forward").time()) {
         int hiddenLength = model.getConfig().hiddenLength;
         int batchSize = lnemb.shape().first();
         if (usesLocalTensorParallelShard(hiddenLength)) {
             if (tensorParallelCollectiveKey == null) {
                 throw new IllegalStateException("Tensor-parallel MLP requires a collective key");
+            }
+            // Defense in depth: AbstractModel.setActiveAdapter already refuses to activate an adapter under
+            // tensor-parallel (so activeLoraDeltaFor below would return empty regardless), but this branch is a
+            // completely separate forward-pass code path this hook is never wired into -- a future refactor could
+            // otherwise silently reintroduce LoRA-under-TP. See step 4 plan Section 1 item 5 / Section 4.2.
+            if (model.activeLoraDeltaFor(gateWeightName).isPresent() || model.activeLoraDeltaFor(upWeightName).isPresent()
+                    || model.activeLoraDeltaFor(downWeightName).isPresent()) {
+                throw new UnsupportedOperationException(
+                        "LoRA runtime hot-swap does not support tensor-parallel inference -- see step 4 plan Section 7");
             }
             AbstractTensor reduced;
             try (Timer.Context ignoredTp = InferenceProfiler.timer(model.getMetricRegistry(), "mlpblock.tensor_parallel_forward").time()) {
@@ -124,6 +190,10 @@ public class MLPBlock implements FeedForward {
             projectionBias.ifPresent(bias -> configurableTensorProvider.get().accumulate(reduced, bias, 0,
                     model.getConfig().embeddingLength));
             return reduced;
+        }
+        if (phase == ForwardPhase.DECODE && upProjectionWeights != null && fullyConnectedBias.isEmpty()
+                && model.getWorkingQType() != null) {
+            return tensorPlanDecodeMlp(lnemb, tensorReducer);
         }
         try (
                 //TODO ensure its ok to use dirty here do we write the entire tensor
@@ -142,36 +212,47 @@ public class MLPBlock implements FeedForward {
                         InferenceProfiler.counter(model.getMetricRegistry(), "mlpblock.up_weight_" + upProjectionWeights.dType()).inc();
                     }
                 }
+                io.teknek.deliverance.tensor.operations.TensorOperations projectionOps =
+                        projectionOperations(lnemb, fullyConnectedWeights, phase);
                 VectorMath.pchunk(0, hiddenLength, (chunkStart, chunkSize) -> {
                 if (upProjectionWeights != null) {
-                    configurableTensorProvider.get()
+                    projectionOps
                             .dotProductBatchChunk(batchResults, lnemb, batchWeights, 0,
                                     model.getConfig().embeddingLength, chunkStart, chunkSize);
                 } else {
-                    configurableTensorProvider.get()
+                    projectionOps
                             .dotProductChunk(buf, lnemb, fullyConnectedWeights, 0, model.getConfig().embeddingLength, chunkStart, chunkSize);
                 }
-                }, configurableTensorProvider.get().parallelSplitSize(), model.getPool());
+                }, projectionOps.parallelSplitSize(), model.getPool());
             }
 
             fullyConnectedBias.ifPresent(
                     bias -> configurableTensorProvider.get().accumulate(buf, bias, 0, hiddenLength)
             );
-
-            // Not using pfor because we can use all cores
-            try (Timer.Context ignoredActivation = InferenceProfiler.timer(model.getMetricRegistry(), "mlpblock.activation").time()) {
-                IntStream.range(0, hiddenLength).parallel().forEach(i -> {
-                for (int j = 0; j < batchSize; j++) {
-                    float w1 = buf.get(j, i);
-                    float w1a = ActivationFunction.eval(activationFunction, w1);
-                    buf.set(w1a, j, i);
-                }
-                });
+            model.activeLoraDeltaFor(gateWeightName).ifPresent(
+                    delta -> LoraDeltaApplier.apply(model, buf, lnemb, delta));
+            if (upProjectionWeights != null) {
+                model.activeLoraDeltaFor(upWeightName).ifPresent(
+                        delta -> LoraDeltaApplier.apply(model, buf2, lnemb, delta));
             }
 
             if (upProjectionWeights != null) {
-                try (Timer.Context ignoredMultiply = InferenceProfiler.timer(model.getMetricRegistry(), "mlpblock.multiply").time()) {
-                    configurableTensorProvider.get().maccumulate(buf, buf2, 0, hiddenLength);
+                model.getMetricRegistry().counter("mlpblock.tensorplan.fused_activation_multiply").inc();
+                if (InferenceProfiler.isEnabled()) {
+                    InferenceProfiler.counter(model.getMetricRegistry(), "mlpblock.tensorplan.fused_activation_multiply").inc();
+                }
+                // TensorOperations can fuse activation*multiply with block quantization, avoiding a full F32
+                // intermediate pass before the down projection.
+            } else {
+                // Not using pfor because we can use all cores
+                try (Timer.Context ignoredActivation = InferenceProfiler.timer(model.getMetricRegistry(), "mlpblock.activation").time()) {
+                    IntStream.range(0, hiddenLength).parallel().forEach(i -> {
+                    for (int j = 0; j < batchSize; j++) {
+                        float w1 = buf.get(j, i);
+                        float w1a = ActivationFunction.eval(activationFunction, w1);
+                        buf.set(w1a, j, i);
+                    }
+                    });
                 }
             }
 
@@ -179,12 +260,14 @@ public class MLPBlock implements FeedForward {
                 InferenceProfiler.counter(model.getMetricRegistry(), "mlpblock.down_input_" + buf.dType()).inc();
                 InferenceProfiler.counter(model.getMetricRegistry(), "mlpblock.down_weight_" + projectionWeights.dType()).inc();
             }
-            try (AbstractTensor bufq = downQuantize(buf)) {
+            try (AbstractTensor bufq = hiddenForDownProjection(buf, buf2, upProjectionWeights != null)) {
                 // matmul the projection and sum into input
                 AbstractTensor result = model.makeTensor(batchSize, model.getConfig().embeddingLength);
                 try (Timer.Context ignoredDown = InferenceProfiler.timer(model.getMetricRegistry(), "mlpblock.down_projection").time()) {
+                    io.teknek.deliverance.tensor.operations.TensorOperations downOps =
+                            projectionOperations(bufq, projectionWeights, phase);
                     VectorMath.pchunk(0, model.getConfig().embeddingLength, (chunkStart, chunkSize) -> {
-                    configurableTensorProvider.get()
+                    downOps
                             .dotProductChunk(
                                     result,
                                     bufq,
@@ -194,22 +277,100 @@ public class MLPBlock implements FeedForward {
                                     chunkStart,
                                     chunkSize
                             );
-                    }, configurableTensorProvider.get().parallelSplitSize(), model.getPool());
+                    }, downOps.parallelSplitSize(), model.getPool());
                 }
 
                 tensorReducer.ifPresent(func -> func.accept(Collections.singletonList(result)));
 
                 projectionBias.ifPresent(bias -> configurableTensorProvider.get().accumulate(result, bias, 0, model.getConfig().embeddingLength));
+                // bufq is whatever the base down_proj matmul itself consumes; LoraDeltaApplier dequantizes it to
+                // match loraA's dtype internally -- see step 4 plan Section 11 item 9 (revised).
+                model.activeLoraDeltaFor(downWeightName).ifPresent(delta -> LoraDeltaApplier.apply(model, result, bufq, delta));
                 return result;
             }
         }
         }
     }
 
+    private AbstractTensor tensorPlanDecodeMlp(AbstractTensor lnemb, Optional<Consumer<List<AbstractTensor>>> tensorReducer) {
+        if (InferenceProfiler.isEnabled()) {
+            InferenceProfiler.counter(model.getMetricRegistry(), "mlpblock.tensorplan.decode_full_mlp").inc();
+            InferenceProfiler.counter(model.getMetricRegistry(), "mlpblock.gate_input_" + lnemb.dType()).inc();
+            InferenceProfiler.counter(model.getMetricRegistry(), "mlpblock.gate_weight_" + fullyConnectedWeights.dType()).inc();
+            InferenceProfiler.counter(model.getMetricRegistry(), "mlpblock.up_weight_" + upProjectionWeights.dType()).inc();
+            InferenceProfiler.counter(model.getMetricRegistry(), "mlpblock.down_input_" + model.getWorkingQType()).inc();
+            InferenceProfiler.counter(model.getMetricRegistry(), "mlpblock.down_weight_" + projectionWeights.dType()).inc();
+        }
+        TensorPlan plan = TensorPlanSupport.plan(model, configurableTensorProvider.get());
+        AbstractTensor result = plan.input("input", lnemb)
+                .mlp(plan.immutable("gateWeight", fullyConnectedWeights),
+                        plan.immutable("upWeight", upProjectionWeights),
+                        plan.immutable("downWeight", projectionWeights),
+                        activationFunction,
+                        model.getWorkingQType())
+                .as("mlpOutput")
+                .materialize();
+        tensorReducer.ifPresent(func -> func.accept(Collections.singletonList(result)));
+        projectionBias.ifPresent(bias -> configurableTensorProvider.get().accumulate(result, bias, 0,
+                model.getConfig().embeddingLength));
+        return result;
+    }
+
     private AbstractTensor downQuantize(AbstractTensor buf) {
         try (Timer.Context ignored = InferenceProfiler.timer(model.getMetricRegistry(), "mlpblock.down_quantize").time()) {
             return model.maybeQuantize(buf);
         }
+    }
+
+    private io.teknek.deliverance.tensor.operations.TensorOperations projectionOperations(AbstractTensor input,
+            AbstractTensor weight, ForwardPhase phase) {
+        io.teknek.deliverance.tensor.operations.TensorOperations operations =
+                model.prefillProjectionOperations(input, weight, phase);
+        return operations == null ? configurableTensorProvider.get() : operations;
+    }
+
+    private AbstractTensor hiddenForDownProjection(AbstractTensor gate, AbstractTensor up, boolean fusedGateUp) {
+        if (!fusedGateUp) {
+            return downQuantize(gate);
+        }
+        if (model.getWorkingQType() == null) {
+            return activationMultiply(gate, up);
+        }
+        try (Timer.Context ignored = InferenceProfiler.timer(model.getMetricRegistry(),
+                "mlpblock.fused_activation_multiply_quantize").time()) {
+            registerTensorRuntimeCounters();
+            TensorPlan plan = TensorPlanSupport.plan(model, configurableTensorProvider.get());
+            return plan.input("gate", gate)
+                    .activate(activationFunction)
+                    .multiply(plan.input("up", up))
+                    .quantize(model.getWorkingQType())
+                    .as("hiddenQ")
+                    .materialize();
+        }
+    }
+
+    private AbstractTensor activationMultiply(AbstractTensor gate, AbstractTensor up) {
+        int hiddenLength = (int) gate.shape().last();
+        int batchSize = (int) gate.shape().first();
+        AbstractTensor hidden = new FloatBufferTensor(batchSize, hiddenLength);
+        IntStream.range(0, hiddenLength).parallel().forEach(i -> {
+            for (int row = 0; row < batchSize; row++) {
+                hidden.set(ActivationFunction.eval(activationFunction, gate.get(row, i)) * up.get(row, i), row, i);
+            }
+        });
+        return hidden;
+    }
+
+    private void registerTensorRuntimeCounters() {
+        if (!InferenceProfiler.isEnabled()) {
+            return;
+        }
+        InferenceProfiler.counter(model.getMetricRegistry(), "tensorruntime.locality.local").inc(0);
+        InferenceProfiler.counter(model.getMetricRegistry(), "tensorruntime.locality.remote").inc(0);
+        InferenceProfiler.counter(model.getMetricRegistry(), "tensorruntime.locality.unknown").inc(0);
+        InferenceProfiler.counter(model.getMetricRegistry(), "tensorruntime.affinity.pinned").inc(0);
+        InferenceProfiler.counter(model.getMetricRegistry(), "tensorruntime.affinity.failed").inc(0);
+        InferenceProfiler.counter(model.getMetricRegistry(), "tensorruntime.affinity.unsupported").inc(0);
     }
 
     private boolean usesLocalTensorParallelShard(int hiddenLength) {

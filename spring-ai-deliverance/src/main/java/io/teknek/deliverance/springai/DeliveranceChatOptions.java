@@ -1,22 +1,30 @@
 package io.teknek.deliverance.springai;
 
 import org.springframework.ai.chat.prompt.ChatOptions;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.ai.tool.ToolCallback;
 
 import java.util.List;
+import java.util.Map;
 
-public class DeliveranceChatOptions implements ChatOptions {
+public class DeliveranceChatOptions implements ToolCallingChatOptions {
     private String model;
     private Double temperature;
     private Integer maxTokens;
     private Double topP;
+    private Double uniformTopP;
     private Integer topK;
     private List<String> stopSequences;
     private Integer seed;
     private Boolean logprobs;
     private Integer topLogprobs;
+    private Double xtcThreshold;
+    private Double xtcProbability;
     private List<String> guidedChoice;
     private String guidedRegex;
     private String guidedJson;
+    private List<ToolCallback> toolCallbacks;
+    private Map<String, Object> toolContext;
 
     public static Builder builder() {
         return new Builder();
@@ -62,6 +70,10 @@ public class DeliveranceChatOptions implements ChatOptions {
         return topP;
     }
 
+    public Double getUniformTopP() {
+        return uniformTopP;
+    }
+
     public Integer getSeed() {
         return seed;
     }
@@ -72,6 +84,14 @@ public class DeliveranceChatOptions implements ChatOptions {
 
     public Integer getTopLogprobs() {
         return topLogprobs;
+    }
+
+    public Double getXtcThreshold() {
+        return xtcThreshold;
+    }
+
+    public Double getXtcProbability() {
+        return xtcProbability;
     }
 
     public List<String> getGuidedChoice() {
@@ -87,23 +107,38 @@ public class DeliveranceChatOptions implements ChatOptions {
     }
 
     @Override
+    public List<ToolCallback> getToolCallbacks() {
+        return toolCallbacks;
+    }
+
+    @Override
+    public Map<String, Object> getToolContext() {
+        return toolContext;
+    }
+
+    @Override
     public Builder mutate() {
         return builder()
                 .model(model)
                 .temperature(temperature)
                 .maxTokens(maxTokens)
                 .topP(topP)
+                .uniformTopP(uniformTopP)
                 .topK(topK)
                 .stopSequences(stopSequences)
                 .seed(seed)
                 .logprobs(logprobs)
                 .topLogprobs(topLogprobs)
+                .xtcThreshold(xtcThreshold)
+                .xtcProbability(xtcProbability)
                 .guidedChoice(guidedChoice)
                 .guidedRegex(guidedRegex)
-                .guidedJson(guidedJson);
+                .guidedJson(guidedJson)
+                .toolCallbacks(toolCallbacks)
+                .toolContext(toolContext);
     }
 
-    public static final class Builder implements ChatOptions.Builder<Builder> {
+    public static final class Builder implements ToolCallingChatOptions.Builder<Builder> {
         private final DeliveranceChatOptions options = new DeliveranceChatOptions();
 
         @Override
@@ -145,6 +180,11 @@ public class DeliveranceChatOptions implements ChatOptions {
             return this;
         }
 
+        public Builder uniformTopP(Double uniformTopP) {
+            options.uniformTopP = uniformTopP;
+            return this;
+        }
+
         @Override
         public Builder topK(Integer topK) {
             options.topK = topK;
@@ -172,6 +212,16 @@ public class DeliveranceChatOptions implements ChatOptions {
             return this;
         }
 
+        public Builder xtcThreshold(Double xtcThreshold) {
+            options.xtcThreshold = xtcThreshold;
+            return this;
+        }
+
+        public Builder xtcProbability(Double xtcProbability) {
+            options.xtcProbability = xtcProbability;
+            return this;
+        }
+
         public Builder guidedChoice(List<String> guidedChoice) {
             options.guidedChoice = guidedChoice == null ? null : List.copyOf(guidedChoice);
             return this;
@@ -184,6 +234,32 @@ public class DeliveranceChatOptions implements ChatOptions {
 
         public Builder guidedJson(String guidedJson) {
             options.guidedJson = guidedJson;
+            return this;
+        }
+
+        @Override
+        public Builder toolCallbacks(List<ToolCallback> toolCallbacks) {
+            options.toolCallbacks = toolCallbacks == null ? null : List.copyOf(toolCallbacks);
+            return this;
+        }
+
+        @Override
+        public Builder toolCallbacks(ToolCallback... toolCallbacks) {
+            options.toolCallbacks = toolCallbacks == null ? null : List.of(toolCallbacks);
+            return this;
+        }
+
+        @Override
+        public Builder toolContext(Map<String, Object> context) {
+            options.toolContext = context == null ? null : Map.copyOf(context);
+            return this;
+        }
+
+        @Override
+        public Builder toolContext(String key, Object value) {
+            options.toolContext = options.toolContext == null ? new java.util.HashMap<>()
+                    : new java.util.HashMap<>(options.toolContext);
+            options.toolContext.put(key, value);
             return this;
         }
 
@@ -207,11 +283,23 @@ public class DeliveranceChatOptions implements ChatOptions {
             if (otherOptions.getTopP() != null) {
                 topP(otherOptions.getTopP());
             }
+            if (otherOptions instanceof DeliveranceChatOptions deliveranceOptions
+                    && deliveranceOptions.getUniformTopP() != null) {
+                uniformTopP(deliveranceOptions.getUniformTopP());
+            }
             if (otherOptions.getTopK() != null) {
                 topK(otherOptions.getTopK());
             }
             if (otherOptions.getStopSequences() != null) {
                 stopSequences(otherOptions.getStopSequences());
+            }
+            if (otherOptions instanceof ToolCallingChatOptions toolCallingChatOptions) {
+                if (toolCallingChatOptions.getToolCallbacks() != null) {
+                    toolCallbacks(toolCallingChatOptions.getToolCallbacks());
+                }
+                if (toolCallingChatOptions.getToolContext() != null) {
+                    toolContext(toolCallingChatOptions.getToolContext());
+                }
             }
             return this;
         }

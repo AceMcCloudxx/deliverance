@@ -9,7 +9,9 @@ import io.teknek.deliverance.model.tensorparallel.GossipParallelMembership;
 import io.teknek.deliverance.model.tensorparallel.GossipParallelSettings;
 import io.teknek.deliverance.model.tensorparallel.TensorParallelCollectives;
 import io.teknek.deliverance.model.tensorparallel.TensorParallelContext;
+import io.teknek.deliverance.safetensors.LoraAdapter;
 import io.teknek.deliverance.safetensors.ModelQuantizer;
+import io.teknek.deliverance.safetensors.fetch.LoraAdapterModelFetcher;
 import io.teknek.deliverance.safetensors.fetch.ModelFetcher;
 import io.teknek.deliverance.tensor.ArrayQueueTensorAllocator;
 import io.teknek.deliverance.tensor.TensorAllocator;
@@ -19,6 +21,7 @@ import io.teknek.deliverance.tensor.operations.MachineSpec;
 import io.teknek.deliverance.tensor.operations.NaiveTensorOperations;
 import io.teknek.deliverance.tensor.operations.PanamaTensorOperations;
 import io.teknek.deliverance.tensor.operations.TensorOperations;
+import io.teknek.deliverance.tensorlib.TensorRuntimeMode;
 import io.teknek.deliverance.toolcallparser.DefaultToolCallParser;
 import io.teknek.deliverance.toolcallparser.LlamaToolCallParser;
 import io.teknek.deliverance.toolcallparser.QwenToolCallParser;
@@ -49,6 +52,9 @@ public class AutoModelForCausaLm {
             b.withToolCallParser(new LlamaToolCallParser());
         }
         if (fetcher.getName().startsWith("Qwen")){
+            b.withToolCallParser(new QwenToolCallParser());
+        }
+        if (fetcher.getName().startsWith("antares") || fetcher.getName().startsWith("granite-4.0-h")) {
             b.withToolCallParser(new QwenToolCallParser());
         }
     }
@@ -85,10 +91,17 @@ public class AutoModelForCausaLm {
         private Optional<GossipParallelSettings> parallelSettings = Optional.empty();
         private Optional<DType> outputHeadQuantization = Optional.empty();
         private Optional<QuantizeOnDemand> quantizeOnDemand = Optional.empty();
+        private LoraAdapterModelFetcher loraAdapterFetcher;
         private final EnumMap<TensorProviderKind, TensorOperations> additionalTensorOperations = new EnumMap<>(TensorProviderKind.class);
         private boolean download = true;
         private int maxBatchSize = AbstractModel.DEFAULT_MAX_BATCH_SIZE;
         private SketchesSettings sketchesSettings = SketchesSettings.DEFAULT;
+        private boolean gpuPrefill;
+        private boolean gpuDecode;
+        private boolean gpuDecodeAttention;
+        private boolean gpuFlashDecodeAttention;
+        private Optional<TensorRuntimeMode> tensorRuntimeMode = Optional.empty();
+        private DecodeAttentionMode decodeAttentionMode = DecodeAttentionMode.STAGED;
 
         record QuantizeOnDemand(DType targetType, String outputOwner, String outputModel) {
             QuantizeOnDemand {
@@ -146,6 +159,10 @@ public class AutoModelForCausaLm {
         public Builder withToolCallParser(ToolCallParser toolCallParser){
             this.toolCallParser = toolCallParser;
             return this;
+        }
+
+        ToolCallParser toolCallParserForTest() {
+            return toolCallParser;
         }
         public Builder withWrappedForkJoinPool(WrappedForkJoinPool pool){
             this.pool = pool;
@@ -209,6 +226,44 @@ public class AutoModelForCausaLm {
         }
 
         /**
+         * Opts into experimental GPU prefill work. Current behavior loads GPU tensor operations and makes them available
+         * through {@link AbstractModel#tensorOperations(TensorProviderKind)} for targeted prefill matmul experiments.
+         */
+        public Builder withGpuPrefill(boolean gpuPrefill) {
+            this.gpuPrefill = gpuPrefill;
+            return this;
+        }
+
+        /**
+         * Opts into experimental GPU decode projection work. Decode runs once per generated token, so routing supported
+         * projection matmuls to GPU is controlled separately from prefill.
+         */
+        public Builder withGpuDecode(boolean gpuDecode) {
+            this.gpuDecode = gpuDecode;
+            return this;
+        }
+
+        public Builder withGpuDecodeAttention(boolean gpuDecodeAttention) {
+            this.gpuDecodeAttention = gpuDecodeAttention;
+            return this;
+        }
+
+        public Builder withGpuFlashDecodeAttention(boolean gpuFlashDecodeAttention) {
+            this.gpuFlashDecodeAttention = gpuFlashDecodeAttention;
+            return this;
+        }
+
+        public Builder withTensorRuntimeMode(TensorRuntimeMode tensorRuntimeMode) {
+            this.tensorRuntimeMode = Optional.of(Objects.requireNonNull(tensorRuntimeMode, "tensorRuntimeMode"));
+            return this;
+        }
+
+        public Builder withDecodeAttentionMode(DecodeAttentionMode decodeAttentionMode) {
+            this.decodeAttentionMode = Objects.requireNonNull(decodeAttentionMode, "decodeAttentionMode");
+            return this;
+        }
+
+        /**
          * Loads a cached quantized target when it exists, otherwise quantizes the source model into
          * the local Deliverance cache and loads that generated target. Source download behavior is
          * still controlled by {@link #withDownload(boolean)}.
@@ -218,14 +273,34 @@ public class AutoModelForCausaLm {
             return this;
         }
 
+        /**
+         * Merges the given LoRA/PEFT adapter into the base model's weights at load time (Phase 1
+         * "merge-at-load" -- see {@code
+         * StepPlans/deliverance_lora_step3_merging_weightloader_plan_v1.md}). The base model is
+         * loaded and merged fresh on every {@link #build()}/{@link #buildLocalTransformerModel()}
+         * call; nothing is cached to disk. Requires a dense (F32/BF16/F16) base model and does not
+         * support tensor-parallel loading -- both are enforced with a clear exception at load time
+         * rather than silently producing an unmerged or wrong model.
+         */
+        public Builder withLoraAdapter(LoraAdapterModelFetcher adapterFetcher) {
+            this.loraAdapterFetcher = adapterFetcher;
+            return this;
+        }
+
         /** Applies a JSON-friendly builder configuration object. Explicit method calls made after this one can override it. */
         public Builder withConfig(AutoModelConfig config) {
             Objects.requireNonNull(config, "config");
             config.workingMemoryType().ifPresent(this::withWorkingMemoryType);
             config.workingQuantType().ifPresent(this::withWorkingQuantType);
             config.outputHeadQuantization().ifPresent(this::withOutputHeadQuantization);
+            config.gpuPrefill().ifPresent(this::withGpuPrefill);
+            config.gpuDecode().ifPresent(this::withGpuDecode);
+            config.gpuDecodeAttention().ifPresent(this::withGpuDecodeAttention);
+            config.gpuFlashDecodeAttention().ifPresent(this::withGpuFlashDecodeAttention);
             config.download().ifPresent(this::withDownload);
             config.maxBatchSize().ifPresent(this::withMaxBatchSize);
+            config.tensorRuntimeMode().ifPresent(this::withTensorRuntimeMode);
+            config.decodeAttentionMode().ifPresent(this::withDecodeAttentionMode);
             config.kvBufferCache().map(AutoModelConfig.KvBufferCache::toSettings).ifPresent(this::withKvBufferCacheSettings);
             config.quantizeOnDemand().ifPresent(q -> withQuantizeOnDemand(q.targetType(), q.outputOwner(), q.outputModel()));
             return this;
@@ -290,10 +365,16 @@ public class AutoModelForCausaLm {
             copy.tensorParallelCollectives = Objects.requireNonNull(collectives, "collectives");
             copy.outputHeadQuantization = this.outputHeadQuantization;
             copy.quantizeOnDemand = this.quantizeOnDemand;
+            copy.loraAdapterFetcher = this.loraAdapterFetcher;
             copy.additionalTensorOperations.putAll(this.additionalTensorOperations);
             copy.download = this.download;
             copy.maxBatchSize = this.maxBatchSize;
             copy.sketchesSettings = this.sketchesSettings;
+            copy.gpuPrefill = this.gpuPrefill;
+            copy.gpuDecode = this.gpuDecode;
+            copy.gpuDecodeAttention = this.gpuDecodeAttention;
+            copy.gpuFlashDecodeAttention = this.gpuFlashDecodeAttention;
+            copy.decodeAttentionMode = this.decodeAttentionMode;
             return copy;
         }
         /** This is a JVM wide property! **/
@@ -346,11 +427,20 @@ public class AutoModelForCausaLm {
                 Optional<TensorOperations> maybe = getNative(base.get());
                 provider = maybe.map(ConfigurableTensorProvider::new).orElse(base);
             }
+            Optional<LoraAdapter> loraAdapter = loraAdapterFetcher == null
+                    ? Optional.empty()
+                    : Optional.of(LoraAdapter.fromPretrained(loraAdapterFetcher, mr));
             AbstractModel model = ModelSupport.loadModel(modelRoot, workingMem, workingQuant, provider,
                     mr, allocator, settings, fetcherForLoad, toolCallParser, pool, tensorParallelContext, tensorParallelCollectives,
-                    outputHeadQuantization);
+                    outputHeadQuantization, loraAdapter);
             model.setMaxBatchSize(maxBatchSize);
             model.setTensorProviderExplicit(tensorProviderExplicit);
+            model.setGpuPrefillEnabled(gpuPrefill);
+            model.setGpuDecodeEnabled(gpuDecode);
+            model.setGpuDecodeAttentionEnabled(gpuDecodeAttention);
+            model.setGpuFlashDecodeAttentionEnabled(gpuFlashDecodeAttention);
+            model.setTensorRuntimeMode(tensorRuntimeMode);
+            model.setDecodeAttentionMode(decodeAttentionMode);
             if (!tensorProviderExplicit) {
                 model.addTensorOperations(hydrateTensorOperations());
             }
@@ -375,8 +465,11 @@ public class AutoModelForCausaLm {
 
             TensorOperations gpu = additionalTensorOperations.get(TensorProviderKind.GPU);
             if (gpu == null) {
-                tryLoadTensorOperations("io.teknek.deliverance.tensor.operations.NativeGPUTensorOperations")
-                        .ifPresent(value -> operations.put(TensorProviderKind.GPU, value));
+                Optional<TensorOperations> maybeGpu = tryLoadTensorOperations("io.teknek.deliverance.tensor.operations.NativeGPUTensorOperations");
+                maybeGpu.ifPresent(value -> operations.put(TensorProviderKind.GPU, value));
+                if ((gpuPrefill || gpuDecode || gpuDecodeAttention || gpuFlashDecodeAttention) && maybeGpu.isEmpty()) {
+                    throw new IllegalStateException("GPU projection requested but NativeGPUTensorOperations is not available");
+                }
             } else {
                 operations.put(TensorProviderKind.GPU, gpu);
             }
@@ -496,6 +589,26 @@ public class AutoModelForCausaLm {
 
         public int getMaxBatchSize() {
             return maxBatchSize;
+        }
+
+        public boolean isGpuPrefill() {
+            return gpuPrefill;
+        }
+
+        public boolean isGpuDecode() {
+            return gpuDecode;
+        }
+
+        public boolean isGpuDecodeAttention() {
+            return gpuDecodeAttention;
+        }
+
+        public boolean isGpuFlashDecodeAttention() {
+            return gpuFlashDecodeAttention;
+        }
+
+        public DecodeAttentionMode getDecodeAttentionMode() {
+            return decodeAttentionMode;
         }
 
         public ConfigurableTensorProvider getProvider() {

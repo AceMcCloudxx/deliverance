@@ -3,6 +3,7 @@ package io.teknek.deliverance.model;
 import io.teknek.deliverance.DType;
 import io.teknek.deliverance.JsonUtils;
 import io.teknek.deliverance.tensor.KvBufferCacheSettings;
+import io.teknek.deliverance.tensorlib.TensorRuntimeMode;
 
 import java.io.File;
 import java.io.IOException;
@@ -20,8 +21,14 @@ public record AutoModelConfig(
         Optional<DType> workingMemoryType,
         Optional<DType> workingQuantType,
         Optional<DType> outputHeadQuantization,
+        Optional<Boolean> gpuPrefill,
+        Optional<Boolean> gpuDecode,
+        Optional<Boolean> gpuDecodeAttention,
+        Optional<Boolean> gpuFlashDecodeAttention,
         Optional<Boolean> download,
         Optional<Integer> maxBatchSize,
+        Optional<TensorRuntimeMode> tensorRuntimeMode,
+        Optional<DecodeAttentionMode> decodeAttentionMode,
         Optional<KvBufferCache> kvBufferCache,
         Optional<QuantizeOnDemand> quantizeOnDemand) {
 
@@ -29,8 +36,14 @@ public record AutoModelConfig(
         workingMemoryType = workingMemoryType == null ? Optional.empty() : workingMemoryType;
         workingQuantType = workingQuantType == null ? Optional.empty() : workingQuantType;
         outputHeadQuantization = outputHeadQuantization == null ? Optional.empty() : outputHeadQuantization;
+        gpuPrefill = gpuPrefill == null ? Optional.empty() : gpuPrefill;
+        gpuDecode = gpuDecode == null ? Optional.empty() : gpuDecode;
+        gpuDecodeAttention = gpuDecodeAttention == null ? Optional.empty() : gpuDecodeAttention;
+        gpuFlashDecodeAttention = gpuFlashDecodeAttention == null ? Optional.empty() : gpuFlashDecodeAttention;
         download = download == null ? Optional.empty() : download;
         maxBatchSize = maxBatchSize == null ? Optional.empty() : maxBatchSize;
+        tensorRuntimeMode = tensorRuntimeMode == null ? Optional.empty() : tensorRuntimeMode;
+        decodeAttentionMode = decodeAttentionMode == null ? Optional.empty() : decodeAttentionMode;
         kvBufferCache = kvBufferCache == null ? Optional.empty() : kvBufferCache;
         quantizeOnDemand = quantizeOnDemand == null ? Optional.empty() : quantizeOnDemand;
     }

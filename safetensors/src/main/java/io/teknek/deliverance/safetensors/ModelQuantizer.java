@@ -36,6 +36,7 @@ public class ModelQuantizer {
     private static final String README_NAME = "README.md";
     private static final String FINISHED_MARKER = ".finished";
     private static final int PROGRESS_LOG_INTERVAL = 25;
+    private static final int Q4_WRITE_BUFFER_BYTES = 1 << 20;
     private final long maxShardSize;
     private final ReadMode readMode;
 
@@ -53,6 +54,7 @@ public class ModelQuantizer {
                     && (
                     isAttentionProjection(name)
                             || isDenseMlpProjection(name)
+                            || isGraniteMoeHybridProjection(name)
                             || isQwenMoeExpertProjection(name)
                             || isMixtralMoeExpertProjection(name)
             );
@@ -72,6 +74,15 @@ public class ModelQuantizer {
 
     static boolean isQwenMoeExpertProjection(String name) {
         return name.matches(".*\\.mlp\\.experts\\.\\d+\\.(gate_proj|up_proj|down_proj)\\.weight$");
+    }
+
+    static boolean isGraniteMoeHybridProjection(String name) {
+        return name.endsWith("shared_mlp.input_linear.weight")
+                || name.endsWith("shared_mlp.output_linear.weight")
+                || name.endsWith("block_sparse_moe.input_linear.weight")
+                || name.endsWith("block_sparse_moe.output_linear.weight")
+                || name.endsWith("mamba.in_proj.weight")
+                || name.endsWith("mamba.out_proj.weight");
     }
 
     static boolean isMixtralMoeExpertProjection(String name) {
@@ -111,6 +122,10 @@ public class ModelQuantizer {
         quantizeModelDirectory(sourceDir, outputDir, DType.Q4, DEFAULT_Q4_TENSOR_FILTER);
     }
 
+    public static boolean isGraniteMoeHybridStackedExpertProjection(String name) {
+        return name.endsWith("block_sparse_moe.input_linear.weight")
+                || name.endsWith("block_sparse_moe.output_linear.weight");
+    }
     public void quantizeModelDirectory(Path sourceDir, Path outputDir, DType targetType, Predicate<String> tensorFilter) {
         if (targetType != DType.Q4 && targetType != DType.I8 && targetType != DType.BF16 && targetType != DType.F32) {
             throw new IllegalArgumentException("Unsupported export target " + targetType);
@@ -193,21 +208,21 @@ public class ModelQuantizer {
     private void quantizeNames(WeightLoader loader, List<String> tensorNames, Path outputDir, DType targetType,
             Predicate<String> tensorFilter, Instant startedAt, Map<String, String> outputWeightMap,
             List<TensorTransform> tensorTransforms, int[] shardCounter, int[] processed, int total) {
+        if (targetType == DType.Q4) {
+            quantizeNamesToPackedQ4Shards(loader, tensorNames, outputDir, tensorFilter, startedAt,
+                    outputWeightMap, tensorTransforms, shardCounter, processed, total);
+            return;
+        }
         for (String name : tensorNames) {
             processed[0]++;
             AbstractTensor original = loader.load(name);
             boolean quantized = false;
-            if (tensorFilter.test(name) && canQuantize(original, targetType)) {
+            if (tensorFilter.test(name) && canQuantize(name, original, targetType)) {
                 LOGGER.info("Quantizing tensor {}/{} {} from {} to {}", processed[0], total, name,
                         original.dType(), targetType);
-                if (targetType == DType.Q4) {
-                    writeQ4Tensor(outputDir, loader.metadata(), outputWeightMap, shardCounter, name, original);
-                    quantized = true;
-                } else {
-                    try (AbstractTensor tensor = AbstractTensorUtils.quantize(original, targetType, true)) {
-                        writeTensor(outputDir, loader.metadata(), outputWeightMap, shardCounter, name, tensor);
-                        quantized = tensor != original;
-                    }
+                try (AbstractTensor tensor = AbstractTensorUtils.quantize(original, targetType, true)) {
+                    writeTensor(outputDir, loader.metadata(), outputWeightMap, shardCounter, name, tensor);
+                    quantized = tensor != original;
                 }
             }
             if (!quantized) {
@@ -219,6 +234,142 @@ public class ModelQuantizer {
         }
     }
 
+    private void quantizeNamesToPackedQ4Shards(WeightLoader loader, List<String> tensorNames, Path outputDir,
+            Predicate<String> tensorFilter, Instant startedAt, Map<String, String> outputWeightMap,
+            List<TensorTransform> tensorTransforms, int[] shardCounter, int[] processed, int total) {
+        List<OutputTensorPlan> currentShard = new ArrayList<>();
+        long currentShardBytes = 0;
+        for (String name : tensorNames) {
+            OutputTensorPlan plan = outputTensorPlan(name, loader.tensorInfoMap().get(name), tensorFilter);
+            long tensorBytes = plan.length();
+            if (!currentShard.isEmpty() && currentShardBytes + tensorBytes > maxShardSize) {
+                writePackedQ4Shard(outputDir, loader, currentShard, outputWeightMap, tensorTransforms,
+                        shardCounter, processed, total, startedAt);
+                currentShard.clear();
+                currentShardBytes = 0;
+            }
+            currentShard.add(plan);
+            currentShardBytes += tensorBytes;
+        }
+        if (!currentShard.isEmpty()) {
+            writePackedQ4Shard(outputDir, loader, currentShard, outputWeightMap, tensorTransforms,
+                    shardCounter, processed, total, startedAt);
+        }
+    }
+
+    private OutputTensorPlan outputTensorPlan(String name, TensorInfo info, Predicate<String> tensorFilter) {
+        if (info == null) {
+            throw new IllegalArgumentException("Missing tensor info for " + name);
+        }
+        boolean quantized = tensorFilter.test(name) && canQuantize(name, info, DType.Q4);
+        if (quantized) {
+            long elements = elementCount(info.shape);
+            if (elements % BLOCK_SIZE != 0) {
+                throw new IllegalArgumentException("Q4 streaming requires tensor size to be a multiple of "
+                        + BLOCK_SIZE + ": " + name);
+            }
+            long q4Bytes = elements / 2;
+            long scaleBytes = (elements / BLOCK_SIZE) * Float.BYTES;
+            return new OutputTensorPlan(name, quantized, List.of(
+                    new OutputPayloadPlan(name, DType.Q4, info.shape, q4Bytes),
+                    new OutputPayloadPlan(name + ".qb", DType.F32, q4BlockShape(info.shape), scaleBytes)));
+        }
+        return new OutputTensorPlan(name, false, List.of(
+                new OutputPayloadPlan(name, info.dType, info.shape, info.dataOffsets[1] - info.dataOffsets[0])));
+    }
+
+    private void writePackedQ4Shard(Path outputDir, WeightLoader loader, List<OutputTensorPlan> tensors,
+            Map<String, String> outputWeightMap, List<TensorTransform> tensorTransforms, int[] shardCounter,
+            int[] processed, int total, Instant startedAt) {
+        shardCounter[0]++;
+        String shardName = String.format("model-%05d.safetensors", shardCounter[0]);
+        Path outputFile = outputDir.resolve(shardName);
+        try {
+            Files.createDirectories(outputDir);
+            Map<String, Object> header = new LinkedHashMap<>();
+            Map<String, Long> payloadOffsets = new LinkedHashMap<>();
+            Map<String, Long> payloadEnds = new LinkedHashMap<>();
+            Map<String, String> metadata = loader.metadata();
+            if (metadata != null && !metadata.isEmpty()) {
+                header.put("__metadata__", metadata);
+            }
+            long offset = 0;
+            for (OutputTensorPlan tensor : tensors) {
+                for (OutputPayloadPlan payload : tensor.payloads()) {
+                    long end = offset + payload.length();
+                    header.put(payload.name(), tensorInfoMap(payload.dtype(), payload.shape(), offset, end));
+                    payloadOffsets.put(payload.name(), offset);
+                    payloadEnds.put(payload.name(), end);
+                    outputWeightMap.put(payload.name(), shardName);
+                    offset = end;
+                }
+            }
+            byte[] headerBytes = JsonUtils.om.writeValueAsBytes(header);
+            LOGGER.debug("Writing packed quantized shard {} with {} tensors and {} payload bytes",
+                    shardName, tensors.size(), offset);
+            try (FileChannel channel = FileChannel.open(outputFile,
+                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+                ByteBuffer prefix = ByteBuffer.allocate(Long.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+                prefix.putLong(headerBytes.length);
+                prefix.flip();
+                channel.write(prefix);
+                channel.write(ByteBuffer.wrap(headerBytes));
+                long dataStart = Long.BYTES + headerBytes.length;
+                for (OutputTensorPlan tensor : tensors) {
+                    processed[0]++;
+                    try (AbstractTensor original = loader.load(tensor.name())) {
+                        if (tensor.quantized()) {
+                            LOGGER.info("Quantizing tensor {}/{} {} from {} to {}", processed[0], total,
+                                    tensor.name(), original.dType(), DType.Q4);
+                            String q4Name = tensor.name();
+                            String scaleName = tensor.name() + ".qb";
+                            streamQ4Payloads(channel,
+                                    dataStart + payloadOffsets.get(q4Name),
+                                    dataStart + payloadOffsets.get(scaleName),
+                                    original);
+                        } else {
+                            writeDensePayload(channel, dataStart + payloadOffsets.get(tensor.name()), original);
+                        }
+                        tensorTransforms.add(TensorTransform.from(tensor.name(), original, DType.Q4, tensor.quantized()));
+                    }
+                    logProgress(processed[0], total, startedAt);
+                }
+            }
+            for (Map.Entry<String, Long> entry : payloadEnds.entrySet()) {
+                if (entry.getValue() < payloadOffsets.get(entry.getKey())) {
+                    throw new IllegalStateException("Invalid payload offsets for " + entry.getKey());
+                }
+            }
+        } catch (IOException e) {
+            throw new RuntimeException("Unable to write packed Q4 shard " + outputFile, e);
+        }
+    }
+
+    private long elementCount(int[] shape) {
+        long elements = 1;
+        for (long dimension : shape) {
+            elements = Math.multiplyExact(elements, dimension);
+        }
+        return elements;
+    }
+
+    private void writeDensePayload(FileChannel channel, long position, AbstractTensor tensor) throws IOException {
+        ByteBuffer bytes = tensor.getMemorySegment().asByteBuffer().duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        bytes.clear();
+        while (bytes.hasRemaining()) {
+            channel.write(bytes, position + bytes.position());
+        }
+    }
+
+    private record OutputTensorPlan(String name, boolean quantized, List<OutputPayloadPlan> payloads) {
+        long length() {
+            return payloads.stream().mapToLong(OutputPayloadPlan::length).sum();
+        }
+    }
+
+    private record OutputPayloadPlan(String name, DType dtype, int[] shape, long length) {
+    }
+
     private record QuantizationRun(Map<String, String> metadata, Map<String, String> outputWeightMap,
             List<TensorTransform> tensorTransforms) {
     }
@@ -228,11 +379,31 @@ public class ModelQuantizer {
      * kernels and scalar calibration tensors are kept dense to avoid invalid block-shape handling.
      */
     boolean canQuantize(AbstractTensor tensor, DType targetType) {
+
         return tensor.dType() != targetType && tensor.shape().dims() == 2;
     }
 
     boolean canQuantize(TensorInfo tensorInfo, DType targetType) {
+
         return tensorInfo.dType != targetType && tensorInfo.shape.length == 2;
+    }
+
+    boolean canQuantize(String name, AbstractTensor tensor, DType targetType) {
+        return tensor.dType() != targetType
+                && (tensor.shape().dims() == 2
+                || canQuantizeGraniteMoeHybridStackedExpertProjection(name, tensor.shape().shapeArray()));
+    }
+
+    boolean canQuantize(String name, TensorInfo tensorInfo, DType targetType) {
+        return tensorInfo.dType != targetType
+                && (tensorInfo.shape.length == 2
+                || canQuantizeGraniteMoeHybridStackedExpertProjection(name, tensorInfo.shape));
+    }
+
+    private boolean canQuantizeGraniteMoeHybridStackedExpertProjection(String name, int[] shape) {
+        return isGraniteMoeHybridStackedExpertProjection(name)
+                && shape.length == 3
+                && shape[shape.length - 1] % BLOCK_SIZE == 0;
     }
 
     /**
@@ -283,42 +454,6 @@ public class ModelQuantizer {
         }
     }
 
-    private void writeQ4Tensor(Path outputDir, Map<String, String> metadata, Map<String, String> outputWeightMap,
-            int[] shardCounter, String name, AbstractTensor source) {
-        if (source.size() % BLOCK_SIZE != 0) {
-            throw new IllegalArgumentException("Q4 streaming requires tensor size to be a multiple of " + BLOCK_SIZE + ": " + name);
-        }
-        shardCounter[0]++;
-        String shardName = String.format("model-%05d.safetensors", shardCounter[0]);
-        Path outputFile = outputDir.resolve(shardName);
-        try {
-            Files.createDirectories(outputDir);
-            long q4Bytes = source.size() / 2;
-            long scaleBytes = (source.size() / BLOCK_SIZE) * Float.BYTES;
-            Map<String, Object> header = new LinkedHashMap<>();
-            if (metadata != null && !metadata.isEmpty()) {
-                header.put("__metadata__", metadata);
-            }
-            header.put(name, tensorInfoMap(DType.Q4, source.shape().shapeArray(), 0, q4Bytes));
-            header.put(name + ".qb", tensorInfoMap(DType.F32, q4BlockShape(source.shape().shapeArray()), q4Bytes, q4Bytes + scaleBytes));
-            byte[] headerBytes = JsonUtils.om.writeValueAsBytes(header);
-            try (FileChannel channel = FileChannel.open(outputFile,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                ByteBuffer prefix = ByteBuffer.allocate(Long.BYTES).order(ByteOrder.LITTLE_ENDIAN);
-                prefix.putLong(headerBytes.length);
-                prefix.flip();
-                channel.write(prefix);
-                channel.write(ByteBuffer.wrap(headerBytes));
-                long dataStart = Long.BYTES + headerBytes.length;
-                streamQ4Payloads(channel, dataStart, q4Bytes, source);
-            }
-            outputWeightMap.put(name, shardName);
-            outputWeightMap.put(name + ".qb", shardName);
-        } catch (IOException e) {
-            throw new RuntimeException("Unable to write streaming Q4 tensor " + name + " to " + outputFile, e);
-        }
-    }
-
     private Map<String, Object> tensorInfoMap(DType dtype, int[] shape, long start, long end) {
         Map<String, Object> info = new LinkedHashMap<>();
         info.put("dtype", dtype.name());
@@ -333,11 +468,15 @@ public class ModelQuantizer {
         return shape;
     }
 
-    private void streamQ4Payloads(FileChannel channel, long dataStart, long scaleOffset, AbstractTensor source) throws IOException {
-        ByteBuffer packed = ByteBuffer.allocate(HALF_BLOCK).order(ByteOrder.LITTLE_ENDIAN);
-        ByteBuffer scaleBuffer = ByteBuffer.allocate(Float.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+    private void streamQ4Payloads(FileChannel channel, long q4Start, long scaleStart, AbstractTensor source) throws IOException {
+        int packedCapacity = Math.max(HALF_BLOCK, Q4_WRITE_BUFFER_BYTES - (Q4_WRITE_BUFFER_BYTES % HALF_BLOCK));
+        int scaleCapacity = (packedCapacity / HALF_BLOCK) * Float.BYTES;
+        ByteBuffer packed = ByteBuffer.allocateDirect(packedCapacity).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer scaleBuffer = ByteBuffer.allocateDirect(scaleCapacity).order(ByteOrder.LITTLE_ENDIAN);
         long blocks = source.size() / BLOCK_SIZE;
         int columns = source.shape().last();
+        long packedBytesWritten = 0;
+        long scaleBytesWritten = 0;
         for (long block = 0; block < blocks; block++) {
             int blockStart = Math.toIntExact(block * BLOCK_SIZE);
             float max = Float.MIN_VALUE;
@@ -352,7 +491,6 @@ public class ModelQuantizer {
             }
             float scale = max / -8.0f;
             float inverseScale = scale != 0.0f ? 1.0f / scale : 0.0f;
-            packed.clear();
             for (int i = 0; i < HALF_BLOCK; i++) {
                 float f0 = sourceValue(source, blockStart + i, columns) * inverseScale;
                 float f1 = sourceValue(source, blockStart + i + HALF_BLOCK, columns) * inverseScale;
@@ -360,19 +498,52 @@ public class ModelQuantizer {
                 byte q1 = (byte) Math.min(15, (byte) (f1 + 8.5f));
                 packed.put((byte) (q0 | (q1 << 4)));
             }
-            packed.flip();
-            channel.write(packed, dataStart + block * HALF_BLOCK);
-            scaleBuffer.clear();
             scaleBuffer.putFloat(scale);
-            scaleBuffer.flip();
-            channel.write(scaleBuffer, dataStart + scaleOffset + block * Float.BYTES);
+            if (!packed.hasRemaining()) {
+                packedBytesWritten += flush(channel, packed, q4Start + packedBytesWritten);
+                scaleBytesWritten += flush(channel, scaleBuffer, scaleStart + scaleBytesWritten);
+            }
+        }
+        if (packed.position() > 0) {
+            packedBytesWritten += flush(channel, packed, q4Start + packedBytesWritten);
+            scaleBytesWritten += flush(channel, scaleBuffer, scaleStart + scaleBytesWritten);
         }
     }
 
+    private long flush(FileChannel channel, ByteBuffer buffer, long position) throws IOException {
+        buffer.flip();
+        int bytes = buffer.remaining();
+        while (buffer.hasRemaining()) {
+            channel.write(buffer, position + buffer.position());
+        }
+        buffer.clear();
+        return bytes;
+    }
+
+    /**
+     * Converts the flat Q4 writer offset back into source tensor coordinates.
+     *
+     * <p>The Q4 writer streams values in row-major order and packs every 32 flat values into one quantization block.
+     * A 2D matrix uses {@code flat = row * cols + col}. A Granite stacked expert tensor uses
+     * {@code flat = expert * rows * cols + row * cols + col}, so the selected expert is just the first coordinate of
+     * the 3D source tensor.</p>
+     */
     private float sourceValue(AbstractTensor source, int flatOffset, int columns) {
-        int row = flatOffset / columns;
-        int column = flatOffset % columns;
-        return source.get(row, column);
+        if (source.shape().dims() == 2) {
+            int row = flatOffset / columns;
+            int column = flatOffset % columns;
+            return source.get(row, column);
+        }
+        if (source.shape().dims() == 3) {
+            int rows = source.shape().dim(1);
+            int valuesPerPlane = rows * columns;
+            int plane = flatOffset / valuesPerPlane;
+            int remainder = flatOffset % valuesPerPlane;
+            int row = remainder / columns;
+            int column = remainder % columns;
+            return source.get(plane, row, column);
+        }
+        return source.get(flatOffset);
     }
 
     private void logProgress(int processed, int total, Instant startedAt) {
